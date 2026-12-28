@@ -1758,11 +1758,11 @@
 
         <!-- ===== WITHDRAWALS / EXPENSES SECTION ===== -->
         <div style="display:flex; justify-content:space-between; align-items:center; margin:15px 0 5px;">
-            <h3 style="font-size:16px;">💸 Withdrawals from Takings</h3>
+            <h3 style="font-size:16px;">💸 Withdrawals</h3>
             <button class="btn-small" onclick="openAddWithdrawalModal()">➕ Add Withdrawal</button>
         </div>
-        <div id="withdrawalList" style="background:white; border-radius:12px; padding:10px; box-shadow:0 2px 5px rgba(0,0,0,0.1);">
-            <div style="text-align:center;color:#999;padding:15px;">No withdrawals recorded</div>
+        <div id="withdrawalList" style="background:white; border-radius:12px; padding:12px; box-shadow:0 2px 5px rgba(0,0,0,0.1);">
+            <div style="text-align:center;color:#999;padding:10px;">No withdrawals recorded</div>
         </div>
 
         <!-- ===== ACCOUNTING REPORTS ===== -->
@@ -1990,8 +1990,8 @@
     <!-- ===== ADD WITHDRAWAL MODAL ===== -->
     <div id="addWithdrawalModal" class="modal">
         <div class="modal-content">
-            <span class="close" onclick="closeModal('addWithdrawalModal')">×</span>
-            <h3 style="margin-bottom:15px;">💸 Add Withdrawal</h3>
+            <span class="close" onclick="closeWithdrawalModal()">×</span>
+            <h3 id="withdrawalModalTitle" style="margin-bottom:15px;">💸 Add Withdrawal</h3>
             <div class="form-group">
                 <label class="form-label">Description</label>
                 <input type="text" id="withdrawalDesc" placeholder="e.g., Bought stock, paid bills">
@@ -2016,7 +2016,7 @@
                 <label class="form-label">Date</label>
                 <input type="date" id="withdrawalDate">
             </div>
-            <button class="btn btn-green" onclick="addWithdrawal()">✅ Add Withdrawal</button>
+            <button id="withdrawalSaveBtn" class="btn btn-green" onclick="addWithdrawal()">✅ Add Withdrawal</button>
         </div>
     </div>
 
@@ -2848,23 +2848,33 @@
                 return;
             }
 
-            if (amount > accumulatedTakings) {
+            const editing = editingWithdrawalId ? withdrawals.find(w => w.id === editingWithdrawalId) : null;
+            const delta = editing ? amount - editing.amount : amount; // extra money leaving the takings
+
+            if (delta > accumulatedTakings) {
                 alert(`⚠️ Insufficient accumulated takings! Available: K ${accumulatedTakings.toFixed(2)}`);
                 return;
             }
 
-            withdrawals.push({
-                id: Date.now().toString(36) + Math.random().toString(36).substr(2, 5),
-                description: desc,
-                amount: amount,
-                category: category,
-                date: date,
-                timestamp: new Date().toISOString()
-            });
+            if (editing) {
+                editing.description = desc;
+                editing.amount = amount;
+                editing.category = category;
+                editing.date = date;
+            } else {
+                withdrawals.push({
+                    id: Date.now().toString(36) + Math.random().toString(36).substr(2, 5),
+                    description: desc,
+                    amount: amount,
+                    category: category,
+                    date: date,
+                    timestamp: new Date().toISOString()
+                });
+            }
 
             // Update totals — incremental, so archiving old periods later never corrupts this running balance
             totalWithdrawals = withdrawals.reduce((sum, w) => sum + w.amount, 0);
-            accumulatedTakings -= amount;
+            accumulatedTakings -= delta;
             localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
 
             // Update daily summary (withdrawals no longer affect End of Day net profit — that's a Finance-tab metric)
@@ -2879,37 +2889,83 @@
             updateFinance();
             updateEndDay();
             updateAccountingDisplay();
-            closeModal('addWithdrawalModal');
             document.getElementById('withdrawalDesc').value = '';
             document.getElementById('withdrawalAmount').value = '';
             document.getElementById('withdrawalDate').value = '';
-            showSuccess('💸 Withdrawal recorded successfully!');
+            const wasEdit = !!editing;
+            closeWithdrawalModal();
+            showSuccess(wasEdit ? '✏️ Withdrawal updated!' : '💸 Withdrawal saved! View it in Reports → Expenses');
         }
 
         function openAddWithdrawalModal() {
+            editingWithdrawalId = null;
+            document.getElementById('withdrawalModalTitle').textContent = '💸 Add Withdrawal';
+            document.getElementById('withdrawalSaveBtn').textContent = '✅ Add Withdrawal';
+            document.getElementById('withdrawalDesc').value = '';
+            document.getElementById('withdrawalAmount').value = '';
             document.getElementById('withdrawalDate').value = new Date().toISOString().slice(0, 10);
             document.getElementById('addWithdrawalModal').style.display = 'block';
         }
 
         function renderWithdrawals() {
             const container = document.getElementById('withdrawalList');
-            if (withdrawals.length === 0) {
-                container.innerHTML = `<div style="text-align:center;color:#999;padding:15px;">No withdrawals recorded</div>`;
-                return;
+            if (container) {
+                if (withdrawals.length === 0) {
+                    container.innerHTML = `<div style="text-align:center;color:#999;padding:10px;">No withdrawals recorded</div>`;
+                } else {
+                    const thisMonth = new Date().toISOString().slice(0, 7);
+                    const monthTotal = withdrawals.filter(w => (w.date || '').slice(0, 7) === thisMonth).reduce((sum, w) => sum + w.amount, 0);
+                    const last = withdrawals[withdrawals.length - 1];
+                    container.innerHTML = `
+                        <div style="font-size:13px;line-height:1.7;">
+                            <div>✅ <strong>${withdrawals.length}</strong> withdrawal${withdrawals.length === 1 ? '' : 's'} saved</div>
+                            <div>📅 This month: <strong style="color:#f44336;">-K ${monthTotal.toFixed(2)}</strong></div>
+                            <div style="color:#888;font-size:12px;">Last: ${escapeWdHtml(last.description)} (-K ${last.amount.toFixed(2)})</div>
+                        </div>
+                        <button class="btn-small" style="margin-top:8px;width:100%;" onclick="showReport('expenses')">📋 View / Edit / Delete in Reports</button>`;
+                }
             }
-            const sorted = [...withdrawals].reverse().slice(0, 20);
-            container.innerHTML = sorted.map(w => `
-                <div class="withdrawal-item">
-                    <div>
-                        <strong>${w.description}</strong>
-                        <div style="font-size:11px;color:#999;">${w.category} | ${w.date}</div>
-                    </div>
-                    <div>
-                        <span style="font-weight:bold;margin-right:10px;color:#f44336;">-K ${w.amount.toFixed(2)}</span>
-                        <button class="delete-withdrawal" onclick="deleteWithdrawal('${w.id}')">🗑️</button>
-                    </div>
-                </div>
-            `).join('');
+            refreshExpensesReportIfOpen();
+        }
+
+        function escapeWdHtml(v) {
+            return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        let editingWithdrawalId = null;
+        let expenseReportMonth = 'all';
+
+        function refreshExpensesReportIfOpen() {
+            const modal = document.getElementById('reportModal');
+            if (modal && modal.style.display === 'block' && currentReportTitle === '💸 Expenses Report') {
+                currentReportHTML = generateExpensesReportHTML();
+                document.getElementById('reportModalContent').innerHTML = currentReportHTML;
+            }
+        }
+
+        function setExpenseReportMonth(v) {
+            expenseReportMonth = v;
+            refreshExpensesReportIfOpen();
+        }
+
+        function editWithdrawal(id) {
+            const w = withdrawals.find(x => x.id === id);
+            if (!w) return;
+            editingWithdrawalId = id;
+            document.getElementById('withdrawalDesc').value = w.description;
+            document.getElementById('withdrawalAmount').value = w.amount;
+            document.getElementById('withdrawalCategory').value = w.category;
+            document.getElementById('withdrawalDate').value = w.date;
+            document.getElementById('withdrawalModalTitle').textContent = '✏️ Edit Withdrawal';
+            document.getElementById('withdrawalSaveBtn').textContent = '💾 Save Changes';
+            document.getElementById('addWithdrawalModal').style.display = 'block';
+        }
+
+        function closeWithdrawalModal() {
+            editingWithdrawalId = null;
+            document.getElementById('withdrawalModalTitle').textContent = '💸 Add Withdrawal';
+            document.getElementById('withdrawalSaveBtn').textContent = '✅ Add Withdrawal';
+            closeModal('addWithdrawalModal');
         }
 
         function deleteWithdrawal(id) {
@@ -3250,6 +3306,8 @@
 
         let scannerAudioCtx = null;
         function playScanBeep(success) {
+            // Deliberately LOUD: full software volume, square waves (more energy than sine).
+            // The phone's own volume buttons are the volume control.
             try {
                 if (!scannerAudioCtx) {
                     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -3260,18 +3318,28 @@
                     scannerAudioCtx.resume();
                 }
                 const ctx = scannerAudioCtx;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.type = 'sine';
-                osc.frequency.value = success ? 1500 : 320;
                 const now = ctx.currentTime;
-                gain.gain.setValueAtTime(0.0001, now);
-                gain.gain.exponentialRampToValueAtTime(0.25, now + 0.01);
-                gain.gain.exponentialRampToValueAtTime(0.0001, now + (success ? 0.14 : 0.22));
-                osc.start(now);
-                osc.stop(now + (success ? 0.16 : 0.24));
+                const master = ctx.createGain();
+                master.gain.value = 1.0;
+                master.connect(ctx.destination);
+                const notes = success
+                    ? [{ f: 1800, t: 0, d: 0.14 }, { f: 2600, t: 0.14, d: 0.22 }]   // bright two-tone DING
+                    : [{ f: 300, t: 0, d: 0.18 }, { f: 220, t: 0.18, d: 0.30 }];     // low double buzz = not found
+                notes.forEach(n => {
+                    const osc = ctx.createOscillator();
+                    const g = ctx.createGain();
+                    osc.type = 'square';
+                    osc.frequency.value = n.f;
+                    osc.connect(g);
+                    g.connect(master);
+                    const start = now + n.t;
+                    g.gain.setValueAtTime(0.0001, start);
+                    g.gain.linearRampToValueAtTime(1.0, start + 0.004);
+                    g.gain.setValueAtTime(1.0, start + n.d * 0.7);
+                    g.gain.linearRampToValueAtTime(0.0001, start + n.d);
+                    osc.start(start);
+                    osc.stop(start + n.d + 0.02);
+                });
             } catch (e) {
                 // Audio isn't critical to the scan working - fail silently
             }
@@ -5277,21 +5345,32 @@
             const shopName = localStorage.getItem('pos_shopName') || licenseOwner + "'s Store" || 'Bonat POS';
             const today = new Date().toLocaleString();
 
-            const totalWithdraw = withdrawals.reduce((sum, w) => sum + w.amount, 0);
+            const months = [...new Set(withdrawals.map(w => (w.date || '').slice(0, 7)).filter(Boolean))].sort().reverse();
+            if (expenseReportMonth !== 'all' && !months.includes(expenseReportMonth)) expenseReportMonth = 'all';
+            const shown = withdrawals.filter(w => expenseReportMonth === 'all' || (w.date || '').slice(0, 7) === expenseReportMonth);
+            const totalWithdraw = shown.reduce((sum, w) => sum + w.amount, 0);
+            const periodLabel = expenseReportMonth === 'all' ? 'All time' : expenseReportMonth;
 
             let html = `<div style="font-family:'Times New Roman',serif;background:white;padding:20px;border-radius:8px;border:1px solid #ccc;line-height:1.8;font-size:14px;">`;
             html += `<h1 style="text-align:center;">${shopName}</h1>`;
             html += `<h2 style="text-align:center;">EXPENSES (WITHDRAWALS) REPORT</h2>`;
             html += `<p style="text-align:center;">Date: ${today}</p>`;
+            html += `<p style="text-align:center;">Period: ${periodLabel}</p>`;
+            if (months.length > 0) {
+                html += `<div class="no-pdf" style="text-align:center;margin:6px 0;"><select onchange="setExpenseReportMonth(this.value)" style="padding:6px;border-radius:6px;">`
+                    + `<option value="all"${expenseReportMonth === 'all' ? ' selected' : ''}>All time</option>`
+                    + months.map(m => `<option value="${m}"${m === expenseReportMonth ? ' selected' : ''}>${m}</option>`).join('')
+                    + `</select></div>`;
+            }
             html += `<hr style="border-top:2px solid #333;margin:12px 0;">`;
             html += `<p><strong>Total Withdrawals:</strong> K ${totalWithdraw.toFixed(2)}</p>`;
             html += `<hr style="border-top:1px solid #999;margin:10px 0;">`;
 
-            if (withdrawals.length === 0) {
+            if (shown.length === 0) {
                 html += `<p>No withdrawals recorded.</p>`;
             } else {
                 const grouped = {};
-                withdrawals.forEach(w => {
+                shown.forEach(w => {
                     if (!grouped[w.category]) grouped[w.category] = 0;
                     grouped[w.category] += w.amount;
                 });
@@ -5302,11 +5381,21 @@
                 });
 
                 html += `<hr style="border-top:1px solid #999;margin:10px 0;">`;
-                html += `<p><strong>Recent Withdrawals:</strong></p>`;
-                const recent = withdrawals.slice(-10).reverse();
-                recent.forEach(w => {
-                    html += `<p style="margin-left:20px;">${w.description} (${w.date}): K ${w.amount.toFixed(2)}</p>`;
+                html += `<p><strong>All Withdrawals (newest first):</strong></p>`;
+                html += `<table style="width:100%;border-collapse:collapse;font-size:13px;line-height:1.4;">`;
+                html += `<tr data-head="1"><th style="border:1px solid #333;background:#f0f0f0;padding:4px;text-align:left;">Date</th><th style="border:1px solid #333;background:#f0f0f0;padding:4px;text-align:left;">Description</th><th style="border:1px solid #333;background:#f0f0f0;padding:4px;text-align:left;">Category</th><th style="border:1px solid #333;background:#f0f0f0;padding:4px;text-align:right;">Amount</th><th class="no-pdf" style="border:1px solid #333;background:#f0f0f0;padding:4px;"></th></tr>`;
+                [...shown].sort((x, y) => (y.date || '').localeCompare(x.date || '') || (y.timestamp || '').localeCompare(x.timestamp || '')).forEach(w => {
+                    html += `<tr>`
+                        + `<td style="border:1px solid #999;padding:4px;">${escapeWdHtml(w.date)}</td>`
+                        + `<td style="border:1px solid #999;padding:4px;">${escapeWdHtml(w.description)}</td>`
+                        + `<td style="border:1px solid #999;padding:4px;">${escapeWdHtml(w.category)}</td>`
+                        + `<td style="border:1px solid #999;padding:4px;text-align:right;">K ${w.amount.toFixed(2)}</td>`
+                        + `<td class="no-pdf" style="border:1px solid #999;padding:4px;white-space:nowrap;text-align:center;">`
+                        + `<button onclick="editWithdrawal('${w.id}')" style="background:none;border:none;font-size:18px;cursor:pointer;" title="Edit">✏️</button>`
+                        + `<button onclick="deleteWithdrawal('${w.id}')" style="background:none;border:none;font-size:18px;cursor:pointer;" title="Delete">🗑️</button>`
+                        + `</td></tr>`;
                 });
+                html += `</table>`;
             }
 
             html += `<hr style="border-top:2px solid #333;margin:12px 0;">`;
@@ -5440,8 +5529,16 @@
             return doc;
         }
 
+        function reportContentForOutput() {
+            const live = document.getElementById('reportModalContent');
+            if (!live) return null;
+            const clone = live.cloneNode(true);
+            clone.querySelectorAll('.no-pdf').forEach(el => el.remove());
+            return clone;
+        }
+
         function downloadReportPDF() {
-            const content = document.getElementById('reportModalContent');
+            const content = reportContentForOutput();
             if (!content) {
                 alert('No report to download.');
                 return;
@@ -5559,7 +5656,7 @@
         }
 
         function printReport() {
-            const content = document.getElementById('reportModalContent');
+            const content = reportContentForOutput();
             if (!content) {
                 alert('No report to print.');
                 return;
