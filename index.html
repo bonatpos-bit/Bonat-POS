@@ -1720,6 +1720,9 @@
                 <div class="report-count" id="profitCount">K 0</div>
             </div>
         </div>
+        <div style="margin-top:16px; text-align:center;">
+            <button class="btn" onclick="openRefundModal()" style="max-width:300px;margin:0 auto;background:linear-gradient(135deg, #7A8B99 0%, #495866 100%);color:white;">↩️ Refund a Sale</button>
+        </div>
         <!-- Reset Due Button -->
         <div style="margin-top:20px; text-align:center;">
             <button class="btn btn-danger" onclick="resetDueRecords()" style="max-width:300px;margin:0 auto;">🔄 Reset All Due Records</button>
@@ -1864,6 +1867,14 @@
         </div>
 
         <div class="settings-container">
+            <h3>🆕 App Updates</h3>
+            <p style="font-size:13px; color:#666;">Version: <strong id="appVersionDisplay">-</strong></p>
+            <p style="font-size:11px; color:#999; margin-top:3px;">Last checked: <span id="updateLastChecked">never</span></p>
+            <p style="font-size:12px; color:#777; margin-top:6px;">Needs internet. Your products, sales and settings are kept when you update.</p>
+            <button class="btn-small" id="checkUpdateBtn" onclick="checkForUpdates(true)" style="background:#4CAF50;color:white;margin-top:10px;">🔄 Check for Updates</button>
+        </div>
+
+        <div class="settings-container">
             <h3>💾 Data Management</h3>
             <button class="btn-small" onclick="exportData()" style="background:#2196F3;color:white;margin-right:10px;">📤 Export Data</button>
             <button class="btn-small" onclick="document.getElementById('importFileInput').click()" style="background:#5C7080;color:white;">📥 Import Data</button>
@@ -1901,6 +1912,11 @@
             <div class="form-group">
                 <label class="form-label">Category</label>
                 <select id="productCategory"></select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">Supplier <span class="hint">- the shop you buy it from</span></label>
+                <input type="text" id="productSupplier" list="supplierList" placeholder="e.g., Papuan Wholesale">
+                <datalist id="supplierList"></datalist>
             </div>
             <div class="form-group">
                 <label class="form-label">Barcode <span class="hint">- scan or type it</span></label>
@@ -1947,6 +1963,10 @@
             <div class="form-group">
                 <label class="form-label">Category</label>
                 <select id="editProductCategory"></select>
+            </div>
+            <div class="form-group">
+                <label class="form-label">Supplier <span class="hint">- the shop you buy it from</span></label>
+                <input type="text" id="editProductSupplier" list="supplierList" placeholder="e.g., Papuan Wholesale">
             </div>
             <div class="form-group">
                 <label class="form-label">Barcode <span class="hint">- scan or type it</span></label>
@@ -2017,6 +2037,21 @@
                 <input type="date" id="withdrawalDate">
             </div>
             <button id="withdrawalSaveBtn" class="btn btn-green" onclick="addWithdrawal()">✅ Add Withdrawal</button>
+        </div>
+    </div>
+
+    <!-- ===== REFUND MODAL ===== -->
+    <div id="refundModal" class="modal">
+        <div class="modal-content" style="max-width:520px;">
+            <span class="close" onclick="closeModal('refundModal')">×</span>
+            <h3 style="margin-bottom:10px;">↩️ Refund a Sale</h3>
+            <div id="refundStep1">
+                <p style="font-size:12px; color:#777; margin-bottom:8px;">Find the sale, then choose which items are being returned.</p>
+                <input type="text" id="refundSearch" placeholder="Search sale #, item name or customer" oninput="renderRefundSaleList()" style="width:100%; padding:10px; margin-bottom:8px; border:1px solid #ddd; border-radius:8px; font-size:14px;">
+                <div id="refundSaleList" style="max-height:320px; overflow-y:auto;"></div>
+                <div id="refundHistory" style="margin-top:12px;"></div>
+            </div>
+            <div id="refundStep2" style="display:none;"></div>
         </div>
     </div>
 
@@ -2643,6 +2678,7 @@
         let sales = [];
         let withdrawals = [];
         let dueItems = [];
+        let refunds = [];
 
         // Accounting data
         let accumulatedTakings = 0;
@@ -2692,6 +2728,9 @@
                 const savedDue = localStorage.getItem('pos_due');
                 if (savedDue) dueItems = JSON.parse(savedDue);
 
+                const savedRefunds = localStorage.getItem('pos_refunds');
+                if (savedRefunds) refunds = JSON.parse(savedRefunds);
+
                 const savedAccTakings = localStorage.getItem('pos_accumulated_takings');
                 if (savedAccTakings) accumulatedTakings = parseFloat(savedAccTakings) || 0;
 
@@ -2716,6 +2755,8 @@
 
                 const savedSaleId = localStorage.getItem('pos_saleId');
                 if (savedSaleId) currentSaleId = parseInt(savedSaleId) || 0;
+
+                migrateCreditSales();
 
                 const savedLogo = localStorage.getItem('pos_logo');
                 applyHeaderLogo(savedLogo);
@@ -2776,6 +2817,52 @@
             }
         }
 
+        // One-time upgrade: older versions counted UNPAID credit as money already taken.
+        // Now credit only counts as a sale once the customer actually pays.
+        function migrateCreditSales() {
+            if (localStorage.getItem('pos_credit_model_v2')) return;
+            try {
+                const used = new Set();
+                const keep = [];
+                sales.forEach(s => {
+                    if (!s.isCredit) { keep.push(s); return; }
+                    const cust = (s.payment && s.payment.customer) || '';
+                    let due = dueItems.find(d => !used.has(d.id) && !d.saleId && d.customer === cust && Math.abs(d.amount - s.total) < 0.005);
+                    if (!due) {
+                        due = {
+                            id: Date.now().toString(36) + Math.random().toString(36).substr(2, 5),
+                            customer: cust || 'Customer',
+                            phone: (s.payment && s.payment.phone) || '',
+                            amount: s.total,
+                            date: s.date,
+                            items: JSON.parse(JSON.stringify(s.items || [])),
+                            status: s.isPaid ? 'paid' : 'unpaid'
+                        };
+                        dueItems.push(due);
+                    }
+                    used.add(due.id);
+                    due.saleId = s.id;
+                    if (due.status === 'paid') {
+                        s.isPaid = true;          // already counted when it was recorded
+                        keep.push(s);
+                    } else {
+                        due.sale = s;             // hold it aside until it is paid
+                        accumulatedTakings -= s.total;
+                        if (new Date(s.date).toLocaleDateString() === dailySummary.date) {
+                            dailySummary.totalSales = Math.max(0, dailySummary.totalSales - s.total);
+                            dailySummary.totalCOGS = Math.max(0, dailySummary.totalCOGS - (s.cogs || 0));
+                            dailySummary.transactionCount = Math.max(0, (dailySummary.transactionCount || 0) - 1);
+                            dailySummary.netProfit = dailySummary.totalSales - dailySummary.totalCOGS;
+                        }
+                    }
+                });
+                sales = keep;
+                dailySummary.accumulatedTakings = accumulatedTakings;
+                localStorage.setItem('pos_credit_model_v2', '1');
+                saveAllData();
+            } catch (e) { console.error('Credit migration error:', e); }
+        }
+
         function saveAllData() {
             try {
                 localStorage.setItem('pos_products', JSON.stringify(products));
@@ -2783,6 +2870,7 @@
                 localStorage.setItem('pos_sales', JSON.stringify(sales));
                 localStorage.setItem('pos_withdrawals', JSON.stringify(withdrawals));
                 localStorage.setItem('pos_due', JSON.stringify(dueItems));
+                localStorage.setItem('pos_refunds', JSON.stringify(refunds));
                 localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
                 localStorage.setItem('pos_dailySummary', JSON.stringify(dailySummary));
                 localStorage.setItem('pos_saleId', String(currentSaleId));
@@ -3397,6 +3485,7 @@
             const lowStock = parseInt(document.getElementById('productLowStock').value) || 5;
             const image = document.getElementById('productImageData').value || null;
             const barcode = document.getElementById('productBarcode').value.trim() || null;
+            const supplier = document.getElementById('productSupplier').value.trim();
 
             if (!name || isNaN(price) || price < 0) {
                 alert('Please enter a valid product name and price.');
@@ -3418,6 +3507,7 @@
                 category: category || 'General',
                 image: image,
                 barcode: barcode,
+                supplier: supplier,
                 created: new Date().toISOString()
             };
 
@@ -3432,15 +3522,25 @@
             document.getElementById('productStock').value = '';
             document.getElementById('productLowStock').value = '5';
             document.getElementById('productBarcode').value = '';
+            document.getElementById('productSupplier').value = '';
             removeProductImage('productImagePreview', 'productImageData', 'productImageInput');
             closeModal('addProductModal');
             showSuccess('Product added successfully!');
         }
 
+        function refreshSupplierList() {
+            const dl = document.getElementById('supplierList');
+            if (!dl) return;
+            const names = [...new Set(products.map(p => (p.supplier || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+            dl.innerHTML = names.map(n => `<option value="${escapeWdHtml(n)}"></option>`).join('');
+        }
+
         function openAddProductModal() {
             populateCategoryDropdowns();
+            refreshSupplierList();
             removeProductImage('productImagePreview', 'productImageData', 'productImageInput');
             document.getElementById('productBarcode').value = '';
+            document.getElementById('productSupplier').value = '';
             document.getElementById('addProductModal').style.display = 'block';
         }
 
@@ -3454,6 +3554,8 @@
             document.getElementById('editProductStock').value = product.stock;
             document.getElementById('editProductLowStock').value = product.lowStock || 5;
             document.getElementById('editProductBarcode').value = product.barcode || '';
+            document.getElementById('editProductSupplier').value = product.supplier || '';
+            refreshSupplierList();
             populateCategoryDropdowns();
             document.getElementById('editProductCategory').value = product.category || 'General';
 
@@ -3485,6 +3587,7 @@
             const lowStock = parseInt(document.getElementById('editProductLowStock').value) || 5;
             const image = document.getElementById('editProductImageData').value || null;
             const barcode = document.getElementById('editProductBarcode').value.trim() || null;
+            const supplier = document.getElementById('editProductSupplier').value.trim();
 
             if (!name || isNaN(price) || price < 0) {
                 alert('Please enter valid details.');
@@ -3504,6 +3607,7 @@
             product.lowStock = lowStock;
             product.image = image;
             product.barcode = barcode;
+            product.supplier = supplier;
 
             saveAllData();
             displayProducts();
@@ -3537,12 +3641,13 @@
                     const suggestedQty = Math.max(threshold * 2 - p.stock, threshold, 1);
                     return {
                         name: p.name,
-                        currentStock: p.stock,
+                        supplier: p.supplier || '',
                         qty: suggestedQty,
                         custom: false
                     };
                 });
 
+            refreshSupplierList();
             populateOrderFormAddSelect();
             renderOrderFormList();
             document.getElementById('orderFormModal').style.display = 'block';
@@ -3554,7 +3659,7 @@
             products.forEach(p => {
                 const opt = document.createElement('option');
                 opt.value = p.id;
-                opt.textContent = `${p.name} (Stock: ${p.stock})`;
+                opt.textContent = p.supplier ? `${p.name} - ${p.supplier}` : p.name;
                 select.appendChild(opt);
             });
         }
@@ -3566,17 +3671,27 @@
                 return;
             }
             container.innerHTML = orderFormItems.map((item, idx) => `
-                <div style="display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid #eee;">
-                    <div style="flex:1;">
-                        ${item.custom
-                            ? `<input type="text" value="${item.name}" placeholder="Item name" oninput="updateOrderFormName(${idx}, this.value)" style="width:100%; padding:6px; font-size:13px; border:1px solid #ddd; border-radius:6px;">`
-                            : `<div style="font-size:13px; font-weight:bold;">${item.name}</div><div style="font-size:11px; color:#999;">Current stock: ${item.currentStock}</div>`
-                        }
+                <div style="padding:8px 0; border-bottom:1px solid #eee;">
+                    <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                        <div style="flex:1;">
+                            ${item.custom
+                                ? `<input type="text" value="${escapeWdHtml(item.name)}" placeholder="Item name" oninput="updateOrderFormName(${idx}, this.value)" style="width:100%; padding:6px; font-size:13px; border:1px solid #ddd; border-radius:6px;">`
+                                : `<div style="font-size:13px; font-weight:bold;">${escapeWdHtml(item.name)}</div>`
+                            }
+                        </div>
+                        <button onclick="removeOrderFormItem(${idx})" style="background:#f44336; color:white; border:none; border-radius:6px; padding:6px 10px; cursor:pointer;">✕</button>
                     </div>
-                    <input type="number" min="1" value="${item.qty}" onchange="updateOrderFormQty(${idx}, this.value)" style="width:70px; padding:6px; font-size:13px; border:1px solid #ddd; border-radius:6px; text-align:center;">
-                    <button onclick="removeOrderFormItem(${idx})" style="background:#f44336; color:white; border:none; border-radius:6px; padding:6px 10px; cursor:pointer;">✕</button>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <input type="text" list="supplierList" value="${escapeWdHtml(item.supplier || '')}" placeholder="Supplier / shop" oninput="updateOrderFormSupplier(${idx}, this.value)" style="flex:1; min-width:0; padding:6px; font-size:13px; border:1px solid #ddd; border-radius:6px;">
+                        <span style="font-size:12px; color:#777;">Qty</span>
+                        <input type="number" min="1" value="${item.qty}" onchange="updateOrderFormQty(${idx}, this.value)" style="width:70px; padding:6px; font-size:13px; border:1px solid #ddd; border-radius:6px; text-align:center;">
+                    </div>
                 </div>
             `).join('');
+        }
+
+        function updateOrderFormSupplier(idx, value) {
+            orderFormItems[idx].supplier = value;
         }
 
         function updateOrderFormQty(idx, value) {
@@ -3605,7 +3720,7 @@
             }
             orderFormItems.push({
                 name: product.name,
-                currentStock: product.stock,
+                supplier: product.supplier || '',
                 qty: Math.max((product.lowStock || 5), 1),
                 custom: false
             });
@@ -3614,12 +3729,24 @@
         }
 
         function addCustomOrderItem() {
-            orderFormItems.push({ name: '', currentStock: null, qty: 1, custom: true });
+            orderFormItems.push({ name: '', supplier: '', qty: 1, custom: true });
             renderOrderFormList();
         }
 
         function generateOrderFormDoc(mode) {
-            const cleanItems = orderFormItems.filter(i => i.name && i.name.trim() !== '');
+            // Group by supplier so each shop's items sit together (no supplier goes last)
+            const cleanItems = orderFormItems
+                .map((i, n) => ({ i: i, n: n }))
+                .filter(o => o.i.name && o.i.name.trim() !== '')
+                .sort((a, b) => {
+                    const sa = (a.i.supplier || '').trim().toLowerCase();
+                    const sb = (b.i.supplier || '').trim().toLowerCase();
+                    if (sa === sb) return a.n - b.n;
+                    if (!sa) return 1;
+                    if (!sb) return -1;
+                    return sa.localeCompare(sb);
+                })
+                .map(o => o.i);
             if (cleanItems.length === 0) {
                 alert('Add at least one item to the order form first.');
                 return;
@@ -3634,8 +3761,8 @@
                 const rows = cleanItems.map((item, idx) => `
                     <tr>
                         <td style="border:1px solid #999; padding:8px; text-align:center;">${idx + 1}</td>
-                        <td style="border:1px solid #999; padding:8px;">${item.name}</td>
-                        <td style="border:1px solid #999; padding:8px; text-align:center;">${item.currentStock !== null ? item.currentStock : '-'}</td>
+                        <td style="border:1px solid #999; padding:8px;">${escapeWdHtml(item.name)}</td>
+                        <td style="border:1px solid #999; padding:8px;">${escapeWdHtml(item.supplier || '')}</td>
                         <td style="border:1px solid #999; padding:8px; text-align:center;">${item.qty}</td>
                         <td style="border:1px solid #999; padding:8px;"></td>
                     </tr>
@@ -3651,7 +3778,7 @@
                                 <tr style="background:#5C7080; color:white;">
                                     <th style="border:1px solid #999; padding:8px;">#</th>
                                     <th style="border:1px solid #999; padding:8px;">Item</th>
-                                    <th style="border:1px solid #999; padding:8px;">Current Stock</th>
+                                    <th style="border:1px solid #999; padding:8px;">Supplier</th>
                                     <th style="border:1px solid #999; padding:8px;">Order Qty</th>
                                     <th style="border:1px solid #999; padding:8px;">Notes</th>
                                 </tr>
@@ -3679,9 +3806,9 @@
             const margin = 15;
             const tableWidth = pageWidth - 2 * margin;
 
-            // Column layout: #, Item, Current Stock, Order Qty, Notes
-            const colWidths = [12, tableWidth - 12 - 28 - 28 - 40, 28, 28, 40];
-            const colLabels = ['#', 'Item', 'Current Stock', 'Order Qty', 'Notes'];
+            // Column layout: #, Item, Supplier, Order Qty, Notes
+            const colWidths = [10, tableWidth - 10 - 45 - 24 - 35, 45, 24, 35];
+            const colLabels = ['#', 'Item', 'Supplier', 'Order Qty', 'Notes'];
             const rowHeight = 9;
 
             function drawHeaderBlock() {
@@ -3727,7 +3854,7 @@
                 const cells = [
                     String(idx + 1),
                     item.name,
-                    item.currentStock !== null ? String(item.currentStock) : '-',
+                    item.supplier || '',
                     String(item.qty),
                     ''
                 ];
@@ -3735,7 +3862,7 @@
                 doc.setFontSize(9);
                 cells.forEach((cellText, i) => {
                     doc.rect(x, y, colWidths[i], rowHeight); // grid border, like a spreadsheet cell
-                    const align = (i === 0 || i === 2 || i === 3) ? 'center' : 'left';
+                    const align = (i === 0 || i === 3) ? 'center' : 'left';
                     const textX = align === 'center' ? x + colWidths[i] / 2 : x + 2;
                     const wrapped = doc.splitTextToSize(cellText, colWidths[i] - 4);
                     doc.text(wrapped[0] || '', textX, y + rowHeight / 2 + 1.5, { align });
@@ -3794,6 +3921,7 @@
                             <div class="inventory-price">Price: K ${p.price.toFixed(2)} | Cost: K ${(p.cost || 0).toFixed(2)}</div>
                             <div class="inventory-stock ${low ? 'low' : ''}">Stock: ${p.stock} ${low ? '⚠️ LOW' : ''}</div>
                             <div style="font-size:11px;color:#999;">${p.category || 'General'} | Threshold: ${p.lowStock || 5}</div>
+                            ${p.supplier ? `<div style="font-size:11px;color:#5C7080;">🏪 ${escapeWdHtml(p.supplier)}</div>` : ''}
                         </div>
                         <div class="inventory-actions">
                             <button class="edit-btn" onclick="openEditProductModal('${p.id}')">✏️</button>
@@ -4000,7 +4128,7 @@
             lines.push(' '.repeat(4) + 'Receipt #: ' + sale.id);
 
             if (sale.isCredit) {
-                const dueItem = dueItems.find(d => d.id === sale.id.toString() || d.id === `sale_${sale.id}`);
+                const dueItem = dueItems.find(d => d.saleId === sale.id || d.id === sale.id.toString() || d.id === `sale_${sale.id}`);
                 if (dueItem) {
                     lines.push(' '.repeat(4) + 'Customer: ' + dueItem.customer);
                     if (dueItem.phone) lines.push(' '.repeat(4) + 'Phone: ' + dueItem.phone);
@@ -4166,19 +4294,28 @@
                 isPaid: isPaid
             };
 
-            sales.push(sale);
-
-            // Update accumulated takings (all sales accumulate)
-            accumulatedTakings += total;
-            localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
-
-            // Update daily summary
             dailySummary.date = now.toLocaleDateString();
             dailySummary.time = now.toLocaleTimeString();
-            dailySummary.totalSales += total;
-            dailySummary.totalCOGS += cogs;
-            dailySummary.transactionCount += 1;
-            dailySummary.accumulatedTakings = accumulatedTakings;
+
+            if (isCreditSale) {
+                // CREDIT: the goods leave the shelf but NO money has come in yet, so this is NOT
+                // added to sales, takings or Finance. It is held on the customer's due record and
+                // only becomes a sale when they actually pay (see markDuePaid).
+                const dueRec = dueItems[dueItems.length - 1];
+                dueRec.saleId = sale.id;
+                dueRec.sale = sale;
+            } else {
+                sales.push(sale);
+
+                // Update accumulated takings (paid sales accumulate)
+                accumulatedTakings += total;
+                localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
+
+                dailySummary.totalSales += total;
+                dailySummary.totalCOGS += cogs;
+                dailySummary.transactionCount += 1;
+                dailySummary.accumulatedTakings = accumulatedTakings;
+            }
 
             // Calculate top selling item for the day (cumulative across ALL sales)
             const itemSales = {};
@@ -4227,7 +4364,7 @@
             document.getElementById('changeDisplay').textContent = 'Change: K 0.00';
             document.getElementById('mobileChangeDisplay').textContent = 'Change: K 0.00';
 
-            showSuccess(`✅ Sale complete! ${isCreditSale ? '📋 Credit recorded.' : ''}`);
+            showSuccess(isCreditSale ? '📋 Credit recorded. Not counted as a sale until the customer pays.' : '✅ Sale complete!');
         }
 
         // ================================================================
@@ -4307,24 +4444,65 @@
                 return;
             }
 
-            if (confirm(`Mark payment for ${due.customer} (K ${due.amount.toFixed(2)}) as paid?`)) {
-                due.status = 'paid';
+            if (!confirm(`Mark payment for ${due.customer} (K ${due.amount.toFixed(2)}) as paid?`)) return;
 
-                const sale = sales.find(s => s.id === parseInt(id) || s.id === id);
-                if (sale) {
-                    sale.isPaid = true;
-                }
-
-                dailySummary.dueAmount = dueItems.filter(d => d.status === 'unpaid').reduce((sum, d) => sum + d.amount, 0);
-
-                saveAllData();
-                updateReportCards();
-                updateFinance();
-                updateEndDay();
-
-                showSuccess(`✅ Payment for ${due.customer} (K ${due.amount.toFixed(2)}) recorded as PAID!`);
-                showReport('due');
+            const method = (prompt('How did they pay?\nType C for Cash or M for Mobile / Bank', 'C') || '').trim().toUpperCase();
+            if (!method) return;
+            let payment;
+            if (method.charAt(0) === 'M') {
+                const ref = (prompt('Reference number (optional):', '') || '').trim();
+                payment = { type: 'mobile', paid: due.amount, change: 0, reference: ref || 'N/A' };
+            } else {
+                payment = { type: 'cash', given: due.amount, change: 0 };
             }
+
+            const now = new Date();
+            let sale = due.sale;
+            if (!sale) {
+                // Safety net for a record with no stored sale: rebuild it from its items
+                let cogs = 0;
+                const items = (due.items || []).map(it => {
+                    const p = products.find(pp => pp.id === it.id);
+                    const cost = p ? (p.cost || 0) : (it.cost || 0);
+                    cogs += cost * it.quantity;
+                    return { id: it.id, name: it.name, price: it.price, cost: cost, quantity: it.quantity, total: it.price * it.quantity };
+                });
+                currentSaleId++;
+                sale = { id: currentSaleId, items: items, total: due.amount, cogs: cogs, profit: due.amount - cogs, isCredit: true };
+                due.saleId = sale.id;
+            }
+
+            sale.creditDate = sale.date || due.date;
+            sale.date = now.toISOString();          // the money comes in today
+            sale.isPaid = true;
+            sale.payment = Object.assign({}, payment, { customer: due.customer, phone: due.phone || '', creditPayment: true });
+            sales.push(sale);
+
+            due.status = 'paid';
+            due.paidDate = now.toISOString();
+            due.items = JSON.parse(JSON.stringify(sale.items));
+            due.sale = null;
+
+            // NOW it counts: takings, day totals and Finance
+            accumulatedTakings += sale.total;
+            localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
+            dailySummary.date = now.toLocaleDateString();
+            dailySummary.time = now.toLocaleTimeString();
+            dailySummary.totalSales += sale.total;
+            dailySummary.totalCOGS += (sale.cogs || 0);
+            dailySummary.transactionCount += 1;
+            dailySummary.accumulatedTakings = accumulatedTakings;
+            dailySummary.netProfit = dailySummary.totalSales - dailySummary.totalCOGS;
+            dailySummary.dueAmount = dueItems.filter(d => d.status === 'unpaid').reduce((sum, d) => sum + d.amount, 0);
+
+            saveAllData();
+            updateReportCards();
+            updateFinance();
+            updateEndDay();
+            updateAccountingDisplay();
+
+            showSuccess(`✅ Payment for ${due.customer} (K ${due.amount.toFixed(2)}) received and added to your sales!`);
+            showReport('due');
         }
 
         function resetDueRecords() {
@@ -4361,6 +4539,189 @@
         }
 
         // ================================================================
+        // ↩️ REFUNDS
+        // ================================================================
+        let refundSaleId = null;
+
+        function openRefundModal() {
+            refundSaleId = null;
+            document.getElementById('refundSearch').value = '';
+            document.getElementById('refundStep1').style.display = 'block';
+            document.getElementById('refundStep2').style.display = 'none';
+            renderRefundSaleList();
+            renderRefundHistory();
+            document.getElementById('refundModal').style.display = 'block';
+        }
+
+        function renderRefundSaleList() {
+            const q = (document.getElementById('refundSearch').value || '').trim().toLowerCase();
+            const list = [...sales].reverse().filter(s => {
+                if (!s.items || s.items.length === 0) return false; // already fully refunded
+                if (!q) return true;
+                const hay = [String(s.id)].concat(s.items.map(i => i.name)).concat([(s.payment && s.payment.customer) || '']).join(' ').toLowerCase();
+                return hay.includes(q);
+            }).slice(0, 30);
+            const el = document.getElementById('refundSaleList');
+            if (list.length === 0) {
+                el.innerHTML = '<div style="text-align:center;color:#999;padding:20px;">No matching sales</div>';
+                return;
+            }
+            el.innerHTML = list.map(s => {
+                const d = new Date(s.date);
+                const summary = s.items.map(i => `${i.quantity} x ${escapeWdHtml(i.name)}`).join(', ');
+                return `<div onclick="selectRefundSale(${s.id})" style="padding:10px;border:1px solid #e0e0e0;border-radius:8px;margin-bottom:6px;cursor:pointer;background:#fafafa;">
+                    <div style="display:flex;justify-content:space-between;font-size:13px;"><strong>Sale #${s.id}</strong><strong>K ${s.total.toFixed(2)}</strong></div>
+                    <div style="font-size:11px;color:#888;">${d.toLocaleDateString()} ${d.toLocaleTimeString()}${s.payment && s.payment.customer ? ' | ' + escapeWdHtml(s.payment.customer) : ''}</div>
+                    <div style="font-size:12px;color:#555;margin-top:2px;">${summary}</div>
+                </div>`;
+            }).join('');
+        }
+
+        function renderRefundHistory() {
+            const el = document.getElementById('refundHistory');
+            if (!refunds.length) { el.innerHTML = ''; return; }
+            const last = [...refunds].reverse().slice(0, 5);
+            el.innerHTML = `<div style="font-size:12px;font-weight:bold;color:#555;margin-bottom:4px;">Recent refunds</div>` + last.map(r =>
+                `<div style="font-size:12px;color:#666;padding:3px 0;border-bottom:1px solid #eee;">${new Date(r.date).toLocaleDateString()} | Sale #${r.saleId} | -K ${r.amount.toFixed(2)} | ${r.items.map(i => i.qty + ' x ' + escapeWdHtml(i.name)).join(', ')}</div>`
+            ).join('');
+        }
+
+        function selectRefundSale(id) {
+            const s = sales.find(x => x.id === id);
+            if (!s) return;
+            refundSaleId = id;
+            const d = new Date(s.date);
+            let html = `<button class="btn-small" onclick="openRefundModal()" style="margin-bottom:10px;">← Back to sales</button>`;
+            html += `<div style="font-size:13px;margin-bottom:8px;"><strong>Sale #${s.id}</strong> | ${d.toLocaleDateString()} | K ${s.total.toFixed(2)}</div>`;
+            html += `<div style="font-size:12px;color:#777;margin-bottom:6px;">Enter how many of each item are being returned:</div>`;
+            html += s.items.map((it, idx) => `
+                <div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #eee;">
+                    <div style="flex:1;"><div style="font-size:13px;font-weight:bold;">${escapeWdHtml(it.name)}</div>
+                    <div style="font-size:11px;color:#999;">K ${it.price.toFixed(2)} each | bought ${it.quantity}</div></div>
+                    <input type="number" id="refundQty_${idx}" min="0" max="${it.quantity}" value="0" oninput="updateRefundTotal()" style="width:70px;padding:6px;font-size:14px;border:1px solid #ddd;border-radius:6px;text-align:center;">
+                </div>`).join('');
+            html += `<label style="display:flex;align-items:center;gap:8px;margin:12px 0;font-size:13px;"><input type="checkbox" id="refundRestock" checked> Return goods to stock (untick if damaged)</label>`;
+            html += `<div id="refundTotal" style="font-size:18px;font-weight:bold;text-align:center;margin:10px 0;color:#c62828;">Refund: K 0.00</div>`;
+            html += `<button class="btn btn-green" onclick="requestRefundConfirm()">✅ Refund Selected Items</button>`;
+            document.getElementById('refundStep2').innerHTML = html;
+            document.getElementById('refundStep1').style.display = 'none';
+            document.getElementById('refundStep2').style.display = 'block';
+        }
+
+        function getRefundSelection() {
+            const s = sales.find(x => x.id === refundSaleId);
+            if (!s) return null;
+            const lines = [];
+            let amount = 0;
+            s.items.forEach((it, idx) => {
+                const inp = document.getElementById('refundQty_' + idx);
+                let q = inp ? (parseInt(inp.value) || 0) : 0;
+                q = Math.max(0, Math.min(q, it.quantity));
+                if (q > 0) {
+                    lines.push({ idx: idx, qty: q });
+                    amount += it.price * q;
+                }
+            });
+            return { sale: s, lines: lines, amount: amount };
+        }
+
+        function updateRefundTotal() {
+            const sel = getRefundSelection();
+            document.getElementById('refundTotal').textContent = 'Refund: K ' + (sel ? sel.amount : 0).toFixed(2);
+        }
+
+        function requestRefundConfirm() {
+            const sel = getRefundSelection();
+            if (!sel || sel.lines.length === 0) {
+                alert('Enter the quantity of at least one item to refund.');
+                return;
+            }
+            showPasswordForRefund();
+        }
+
+        function performRefund() {
+            const sel = getRefundSelection();
+            if (!sel || sel.lines.length === 0) return;
+            const sale = sel.sale;
+            const restock = document.getElementById('refundRestock').checked;
+            const now = new Date();
+
+            let amount = 0;
+            let cogsBack = 0;
+            const logItems = [];
+            sel.lines.forEach(l => {
+                const it = sale.items[l.idx];
+                const lineAmt = it.price * l.qty;
+                amount += lineAmt;
+                logItems.push({ id: it.id, name: it.name, qty: l.qty, price: it.price, amount: lineAmt });
+                if (restock) {
+                    cogsBack += (it.cost || 0) * l.qty;
+                    const p = products.find(pp => pp.id === it.id);
+                    if (p) p.stock += l.qty;
+                }
+                it.quantity -= l.qty;
+                it.total = it.price * it.quantity;
+            });
+            sale.items = sale.items.filter(it => it.quantity > 0);
+            sale.total = Math.max(0, sale.total - amount);
+            sale.cogs = Math.max(0, (sale.cogs || 0) - cogsBack);
+            sale.profit = sale.total - sale.cogs;
+            sale.refundedTotal = (sale.refundedTotal || 0) + amount;
+
+            refunds.push({
+                id: Date.now().toString(36) + Math.random().toString(36).substr(2, 5),
+                date: now.toISOString(),
+                saleId: sale.id,
+                saleDate: sale.date,
+                items: logItems,
+                amount: amount,
+                cogsBack: cogsBack,
+                restocked: restock
+            });
+
+            // Money goes back to the customer
+            accumulatedTakings -= amount;
+            localStorage.setItem('pos_accumulated_takings', accumulatedTakings.toString());
+            dailySummary.totalSales -= amount;
+            dailySummary.totalCOGS -= cogsBack;
+            dailySummary.netProfit = dailySummary.totalSales - dailySummary.totalCOGS;
+            dailySummary.accumulatedTakings = accumulatedTakings;
+
+            saveAllData();
+            displayProducts();
+            displayInventory();
+            updateFinance();
+            updateEndDay();
+            updateReportCards();
+            updateAccountingDisplay();
+
+            // Refund slip (reuses the receipt window so it can be printed / saved as PDF)
+            const shopName = localStorage.getItem('pos_shopName') || (typeof licenseOwner !== 'undefined' && licenseOwner ? licenseOwner + "'s Store" : 'Bonat POS');
+            const pad = ' '.repeat(4);
+            const lines = [];
+            lines.push(pad + '=' .repeat(32));
+            lines.push(pad + shopName);
+            lines.push(pad + 'REFUND SLIP');
+            lines.push(pad + '=' .repeat(32));
+            lines.push(pad + 'Date: ' + now.toLocaleString());
+            lines.push(pad + 'Original Sale #: ' + sale.id);
+            lines.push(pad + '-' .repeat(32));
+            logItems.forEach(i => {
+                const nm = i.name.length > 16 ? i.name.substring(0, 16) : i.name;
+                lines.push(pad + nm.padEnd(16) + String(i.qty).padStart(4) + ('K' + i.amount.toFixed(2)).padStart(12));
+            });
+            lines.push(pad + '-' .repeat(32));
+            lines.push(pad + 'TOTAL REFUND'.padEnd(20) + ('K' + amount.toFixed(2)).padStart(12));
+            lines.push(pad + 'Goods returned to stock: ' + (restock ? 'Yes' : 'No'));
+            lines.push(pad + '=' .repeat(32));
+            currentReceiptText = lines.join('\n');
+            document.getElementById('receiptModalContent').textContent = currentReceiptText;
+            closeModal('refundModal');
+            document.getElementById('receiptModal').style.display = 'block';
+            showSuccess('↩️ Refund recorded: give the customer K ' + amount.toFixed(2));
+        }
+
+        // ================================================================
         // 📅 END DAY FUNCTIONS
         // ================================================================
         function updateEndDay() {
@@ -4377,7 +4738,16 @@
 
         let pendingEndDayAction = null;
 
+        function showPasswordForRefund() {
+            document.querySelector('#passwordModal h2').textContent = 'Refund Authorisation';
+            document.getElementById('passwordModal').classList.add('active');
+            document.getElementById('pwdInput').value = '';
+            document.getElementById('pwdError').textContent = '';
+            pendingEndDayAction = 'refund';
+        }
+
         function showPasswordForEndDay() {
+            document.querySelector('#passwordModal h2').textContent = 'End of Day Balancing';
             document.getElementById('passwordModal').classList.add('active');
             document.getElementById('pwdInput').value = '';
             document.getElementById('pwdError').textContent = '';
@@ -4390,6 +4760,8 @@
                 document.getElementById('passwordModal').classList.remove('active');
                 if (pendingEndDayAction === 'endday') {
                     performEndDay();
+                } else if (pendingEndDayAction === 'refund') {
+                    performRefund();
                 }
                 pendingEndDayAction = null;
             } else {
@@ -5312,23 +5684,29 @@
 
             html += `<p><strong>Total Due:</strong> K ${totalDue.toFixed(2)} (${unpaid.length} unpaid)</p>`;
             html += `<p><strong>Paid Records:</strong> ${paid.length}</p>`;
+            html += `<p style="font-size:12px;color:#666;">Unpaid credit is NOT counted in sales, takings or Finance. It is added only when the customer pays.</p>`;
             html += `<hr style="border-top:1px solid #999;margin:10px 0;">`;
 
             if (allDue.length === 0) {
                 html += `<p>No due records.</p>`;
             } else {
-                html += `<table style="width:100%;border-collapse:collapse;margin-top:8px;">`;
+                const esc = v => escapeWdHtml(v);
+                html += `<table style="width:100%;border-collapse:collapse;margin-top:8px;font-size:13px;line-height:1.4;">`;
                 html +=
-                    `<tr style="border-bottom:1px solid #333;"><th style="text-align:left;padding:4px;">Customer</th><th style="text-align:left;padding:4px;">Date</th><th style="text-align:right;padding:4px;">Amount</th><th style="text-align:center;padding:4px;">Status</th><th style="text-align:center;padding:4px;">Action</th></tr>`;
+                    `<tr data-head="1" style="border-bottom:1px solid #333;"><th style="text-align:left;padding:4px;">Customer</th><th style="text-align:left;padding:4px;">Items Taken</th><th style="text-align:left;padding:4px;">Date</th><th style="text-align:right;padding:4px;">Amount</th><th style="text-align:center;padding:4px;">Status</th><th class="no-pdf" style="text-align:center;padding:4px;">Action</th></tr>`;
                 allDue.forEach(d => {
-                    const date = new Date(d.date).toLocaleDateString() + ' ' + new Date(d.date).toLocaleTimeString();
-                    const statusText = d.status === 'paid' ? '✅ PAID' : '🔴 UNPAID';
+                    const date = new Date(d.date).toLocaleDateString();
+                    const statusText = d.status === 'paid' ? 'PAID' : 'UNPAID';
                     const statusStyle = d.status === 'paid' ? 'color:#5C7080;' : 'color:#f44336;font-weight:bold;';
                     const actionBtn = d.status === 'unpaid' ?
                         `<button onclick="markDuePaid('${d.id}')" style="padding:2px 10px;background:#5C7080;color:white;border:none;border-radius:4px;cursor:pointer;">Pay</button>` :
                         '<span style="color:#999;">Paid</span>';
+                    const dueGoods = (d.sale && d.sale.items) || d.items || [];
+                    const itemsHtml = dueGoods.length
+                        ? dueGoods.map(it => `<span style="display:block;">&bull; ${it.quantity} x ${esc(it.name)} (K ${(it.price * it.quantity).toFixed(2)})</span> `).join('')
+                        : '-';
                     html +=
-                        `<tr><td style="padding:4px;">${d.customer}${d.phone ? ' ('+d.phone+')' : ''}</td><td style="padding:4px;">${date}</td><td style="text-align:right;padding:4px;">K ${d.amount.toFixed(2)}</td><td style="text-align:center;padding:4px;${statusStyle}">${statusText}</td><td style="text-align:center;padding:4px;">${actionBtn}</td></tr>`;
+                        `<tr><td style="padding:4px;vertical-align:top;">${esc(d.customer)}${d.phone ? ' ('+esc(d.phone)+')' : ''}</td><td style="padding:4px;vertical-align:top;">${itemsHtml}</td><td style="padding:4px;vertical-align:top;">${date}</td><td style="text-align:right;padding:4px;vertical-align:top;">K ${d.amount.toFixed(2)}</td><td style="text-align:center;padding:4px;vertical-align:top;${statusStyle}">${statusText}</td><td class="no-pdf" style="text-align:center;padding:4px;vertical-align:top;">${actionBtn}</td></tr>`;
                 });
                 html += `</table>`;
             }
@@ -5706,8 +6084,12 @@
             });
 
             const todayWithdrawals = withdrawals.filter(w => w.date === todayStr);
-            const totalSales = todaySales.reduce((sum, s) => sum + s.total, 0);
-            const totalCOGS = todaySales.reduce((sum, s) => sum + (s.cogs || 0), 0);
+            // Refunds paid out today on sales made on an earlier day (same-day refunds are already inside todaySales)
+            const earlierRefunds = refunds.filter(r => (r.date || '').slice(0, 10) === todayStr && (r.saleDate || '').slice(0, 10) !== todayStr);
+            const earlierRefundAmt = earlierRefunds.reduce((sum, r) => sum + r.amount, 0);
+            const earlierRefundCogs = earlierRefunds.reduce((sum, r) => sum + (r.cogsBack || 0), 0);
+            const totalSales = todaySales.reduce((sum, s) => sum + s.total, 0) - earlierRefundAmt;
+            const totalCOGS = todaySales.reduce((sum, s) => sum + (s.cogs || 0), 0) - earlierRefundCogs;
             const totalWithdraw = todayWithdrawals.reduce((sum, w) => sum + w.amount, 0);
             const netProfit = totalSales - totalCOGS;
             const isMobileSale = s => s.payment && s.payment.type === 'mobile';
@@ -5776,6 +6158,7 @@
                         ['💵 Cash Sales', cashTotal.toFixed(2)],
                         ['📱 Mobile / Bank Sales', mobileTotal.toFixed(2)]
                     ];
+                    if (earlierRefundAmt > 0) rows.splice(1, 0, ['↩️ Refunds on earlier sales (included above)', '-' + earlierRefundAmt.toFixed(2)]);
 
                     rows.forEach((row) => {
                         const isBold = row[0].includes('Net Profit');
@@ -6152,6 +6535,7 @@
                     sales = [];
                     withdrawals = [];
                     dueItems = [];
+                    refunds = [];
                     cart = [];
                     accumulatedTakings = 0;
                     totalWithdrawals = 0;
@@ -6174,6 +6558,8 @@
                     localStorage.removeItem('pos_sales');
                     localStorage.removeItem('pos_withdrawals');
                     localStorage.removeItem('pos_due');
+                    localStorage.removeItem('pos_refunds');
+                    localStorage.removeItem('pos_credit_model_v2');
                     localStorage.removeItem('pos_accumulated_takings');
                     localStorage.removeItem('pos_dailySummary');
                     localStorage.removeItem('pos_saleId');
@@ -6276,6 +6662,110 @@
                 addToCart(product.id);
                 playScanBeep(true);
             }
+        })();
+
+        // ================================================================
+        // 🆕 AUTO-UPDATE (works when the app is opened from its website / installed from GitHub Pages)
+        // Bump APP_VERSION every time a new index.html is published; that is what tells users to update.
+        // ================================================================
+        const APP_VERSION = '2027.01.02-1';
+        let updateCheckRunning = false;
+        let lastUpdateCheck = 0;
+
+        function appBaseUrl() {
+            return location.href.split('#')[0].split('?')[0];
+        }
+
+        async function checkForUpdates(manual) {
+            if (updateCheckRunning) return;
+            updateCheckRunning = true;
+            const btn = document.getElementById('checkUpdateBtn');
+            if (manual && btn) { btn.disabled = true; btn.textContent = '⏳ Checking...'; }
+            try {
+                if (!/^https?:/.test(location.protocol)) {
+                    if (manual) alert('Updates work when the app is opened from its web link or installed on your phone from that link.');
+                    return;
+                }
+                if (!navigator.onLine) {
+                    if (manual) alert('No internet connection. Connect to the internet and try again.');
+                    return;
+                }
+                const res = await fetch(appBaseUrl() + '?pwacheck=' + Date.now(), { cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const text = await res.text();
+                cleanUpdateCheckCache();
+                const m = text.match(/APP_VERSION = '(\d{4}\.\d{2}\.\d{2}[^']*)'/);
+                if (!m) throw new Error('version not found');
+                lastUpdateCheck = Date.now();
+                const lc = document.getElementById('updateLastChecked');
+                if (lc) lc.textContent = new Date().toLocaleString();
+                if (m[1] !== APP_VERSION) {
+                    showUpdateBanner(m[1]);
+                    if (manual) showSuccess('🆕 A new version is available!');
+                } else if (manual) {
+                    showSuccess('✅ You already have the latest version (' + APP_VERSION + ')');
+                }
+            } catch (e) {
+                if (manual) alert('Could not check for updates right now. Please check your internet and try again.');
+            } finally {
+                updateCheckRunning = false;
+                if (btn) { btn.disabled = false; btn.textContent = '🔄 Check for Updates'; }
+            }
+        }
+
+        // The update check uses a one-off web address; remove the copy the offline cache saved of it
+        async function cleanUpdateCheckCache() {
+            try {
+                if (!('caches' in window)) return;
+                const keys = await caches.keys();
+                for (const k of keys) {
+                    const c = await caches.open(k);
+                    const reqs = await c.keys();
+                    for (const r of reqs) { if (r.url.indexOf('pwacheck=') !== -1) await c.delete(r); }
+                }
+            } catch (e) {}
+        }
+
+        function showUpdateBanner(newVersion) {
+            if (document.getElementById('updateBanner')) return;
+            const bar = document.createElement('div');
+            bar.id = 'updateBanner';
+            bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:100000;background:#2e7d32;color:white;padding:12px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;font-size:14px;box-shadow:0 2px 8px rgba(0,0,0,0.3);';
+            bar.innerHTML = '<span>🆕 A new version of Bonat POS is ready!</span>' +
+                '<button id="updateNowBtn" onclick="applyUpdate()" style="background:white;color:#2e7d32;border:none;border-radius:6px;padding:8px 14px;font-weight:bold;cursor:pointer;">⬇️ Update Now</button>' +
+                '<button onclick="document.getElementById(\'updateBanner\').remove()" style="background:transparent;color:white;border:1px solid white;border-radius:6px;padding:8px 12px;cursor:pointer;">Later</button>';
+            document.body.appendChild(bar);
+        }
+
+        async function applyUpdate() {
+            if (typeof cart !== 'undefined' && cart.length > 0 && !confirm('You have items in the cart that have not been sold. They will be cleared by the update. Update anyway?')) return;
+            const btn = document.getElementById('updateNowBtn');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Updating...'; }
+            try {
+                // Clear the saved copies, then pull the newest files fresh from the web
+                if ('caches' in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map(k => caches.delete(k)));
+                }
+                await fetch(appBaseUrl(), { cache: 'reload' });
+                if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map(r => r.update().catch(() => {})));
+                }
+            } catch (e) {}
+            location.reload();
+        }
+
+        (function initUpdateChecks() {
+            const vEl = () => { const el = document.getElementById('appVersionDisplay'); if (el) el.textContent = APP_VERSION; };
+            window.addEventListener('DOMContentLoaded', vEl);
+            vEl();
+            // Quietly check a few seconds after opening, when the app is reopened, and when internet returns
+            window.addEventListener('load', function() { setTimeout(function() { checkForUpdates(false); }, 4000); });
+            window.addEventListener('online', function() { checkForUpdates(false); });
+            document.addEventListener('visibilitychange', function() {
+                if (!document.hidden && Date.now() - lastUpdateCheck > 30 * 60 * 1000) checkForUpdates(false);
+            });
         })();
 
         // Install-as-app + offline support (only when served from a website like GitHub Pages)
